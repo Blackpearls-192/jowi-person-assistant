@@ -1,0 +1,107 @@
+
+name: Build Jowi Scheduler APK
+
+on:
+  push:
+    branches:
+      - "**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Extract and Build Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Locate uploaded ZIP
+        id: locate
+        shell: bash
+        run: |
+          mapfile -t ZIP_FILES < <(
+            find . -maxdepth 2 -type f -iname "*.zip" \
+              -not -path "./.git/*"
+          )
+
+          if [ "${#ZIP_FILES[@]}" -ne 1 ]; then
+            echo "::error::Expected exactly one ZIP file in the repository, found ${#ZIP_FILES[@]}."
+            printf '%s\n' "${ZIP_FILES[@]}"
+            exit 1
+          fi
+
+          echo "zip_file=${ZIP_FILES[0]}" >> "$GITHUB_OUTPUT"
+          echo "Found: ${ZIP_FILES[0]}"
+
+      - name: Extract Android project
+        shell: bash
+        run: |
+          mkdir -p "$RUNNER_TEMP/jowi-source"
+
+          unzip -q "${{ steps.locate.outputs.zip_file }}" \
+            -d "$RUNNER_TEMP/jowi-source"
+
+          SETTINGS_FILE=$(find "$RUNNER_TEMP/jowi-source" \
+            -type f -name settings.gradle \
+            -print -quit)
+
+          if [ -z "$SETTINGS_FILE" ]; then
+            echo "::error::settings.gradle was not found in the ZIP."
+            exit 1
+          fi
+
+          PROJECT_DIR=$(dirname "$SETTINGS_FILE")
+
+          if [ ! -f "$PROJECT_DIR/build.gradle" ] || \
+             [ ! -f "$PROJECT_DIR/app/build.gradle" ]; then
+            echo "::error::Android Gradle project structure is incomplete."
+            exit 1
+          fi
+
+          rsync -a --exclude='.github/' \
+            "$PROJECT_DIR/" "$GITHUB_WORKSPACE/"
+
+          echo "Android project extracted successfully."
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.5'
+
+      - name: Build Jowi Scheduler
+        run: |
+          gradle --no-daemon --stacktrace clean assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          APK="app/build/outputs/apk/debug/app-debug.apk"
+
+          if [ ! -s "$APK" ]; then
+            echo "::error::APK was not generated."
+            exit 1
+          fi
+
+          echo "APK successfully generated."
+          ls -lh "$APK"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jowi-Scheduler-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14
